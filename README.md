@@ -35,9 +35,9 @@ Dans l'éditeur SQL du projet Supabase, exécutez les migrations **dans l'ordre 
 | `0008_history_and_edit_guards.sql` | Corrections D1–D7 : historique du titre, visibilité réservée au propriétaire, type figé, attribution des révisions (voir `docs/spec.md` §11) |
 
 Les migrations ne sont pas idempotentes : elles s'appliquent une fois chacune, dans l'ordre.
-`0001` à `0007` sont appliquées sur le projet Supabase `memoria` ; `0008` doit l'être **avant**
-le déploiement du frontend qui l'accompagne (l'historique lit ses nouvelles colonnes `title` et
-`lang`).
+`0001` à `0008` sont appliquées sur le projet Supabase `memoria`. Une migration qui change ce
+que lit le frontend s'applique **avant** le déploiement de ce frontend (ainsi `0008`, dont
+l'historique lit les colonnes `title` et `lang`).
 
 ### 2. Frontend
 
