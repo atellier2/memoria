@@ -678,13 +678,36 @@ button:disabled {
 .revision-list li {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
+  gap: 0.75rem;
   padding: 0.6rem 0;
   border-bottom: 1px solid var(--border);
 }
 
 .revision-list li:last-child {
   border-bottom: none;
+}
+
+.revision-details {
+  flex: 1;
+  min-width: 0;
+}
+
+.revision-details summary {
+  cursor: pointer;
+}
+
+.revision-content {
+  margin: 0.5rem 0 0;
+  padding: 0.6rem 0.75rem;
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 0.85rem;
+  background: var(--bg-alt);
+  border-radius: 8px;
 }
 
 .revision-list button {

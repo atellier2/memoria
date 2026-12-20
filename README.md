@@ -12,8 +12,10 @@ Spécification complète : [`docs/spec.md`](docs/spec.md).
 |---|---|
 | `app/` | Frontend React (Vite + TypeScript), client `@supabase/supabase-js`, PWA |
 | `supabase/migrations/` | Schéma SQL, RLS, triggers et fonctions — à appliquer dans l'ordre |
+| `supabase/tests/` | Tests des règles de la base, rejoués sur un Postgres nu (`run.sh`) |
 | `docs/spec.md` | Spécification produit et technique |
 | `.github/workflows/deploy.yml` | Build et déploiement sur GitHub Pages |
+| `.github/workflows/db-tests.yml` | Tests des règles de la base à chaque modification de `supabase/` |
 
 ## Mise en route
 
@@ -30,9 +32,12 @@ Dans l'éditeur SQL du projet Supabase, exécutez les migrations **dans l'ordre 
 | `0005_pair_progress.sql` | Mémorisation ligne à ligne (`pair_progress`) |
 | `0006_progress_rules.sql` | Règles de progression R1–R4 (triggers + `record_review`) |
 | `0007_fix_roles_moderation_and_visibility.sql` | Corrections C1–C7 (voir `docs/spec.md` §10) |
+| `0008_history_and_edit_guards.sql` | Corrections D1–D7 : historique du titre, visibilité réservée au propriétaire, type figé, attribution des révisions (voir `docs/spec.md` §11) |
 
 Les migrations ne sont pas idempotentes : elles s'appliquent une fois chacune, dans l'ordre.
-`0001` à `0007` sont appliquées sur le projet Supabase `memoria`.
+`0001` à `0008` sont appliquées sur le projet Supabase `memoria`. Une migration qui change ce
+que lit le frontend s'applique **avant** le déploiement de ce frontend (ainsi `0008`, dont
+l'historique lit les colonnes `title` et `lang`).
 
 ### 2. Frontend
 
@@ -66,6 +71,18 @@ npm run preview   # sert le build de production
 npm run lint      # oxlint
 ```
 
+Tests de la base (depuis la racine, avec un Postgres local et un superutilisateur — variables
+libpq `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`) :
+
+```bash
+supabase/tests/run.sh   # crée la base memoria_test, rejoue les migrations, vérifie les règles
+```
+
+`run.sh` simule l'environnement Supabase (`00_supabase_stub.sql` : rôles `anon` /
+`authenticated`, `auth.uid()`), exécute `before_<numéro>.sql` avant la migration du même numéro
+quand il existe (données écrites selon les anciennes règles), puis `rules_test.sql`, qui s'arrête
+à la première règle violée.
+
 ## Déploiement
 
 `.github/workflows/deploy.yml` construit `app/` et publie `app/dist` sur GitHub Pages à chaque
@@ -83,14 +100,19 @@ push sur `main` touchant `app/**`.
 - **Authentification** : email + mot de passe, ou lien magique (`Login.tsx`).
 - **Cartes** : création, édition ouverte à tout utilisateur authentifié (modèle wiki), contenu en
   texte brut interprété à la volée (syntaxe pipe/ligne, `docs/spec.md` §3.3).
-- **Historique** : chaque écriture de `content` archive la version précédente ; restauration
-  possible depuis l'onglet Éditer.
+- **Historique** : chaque modification du contenu, du titre ou de la langue archive la version
+  précédente, avec son auteur et sa date ; aperçu et restauration depuis l'onglet Éditer. Une
+  modification faite par quelqu'un d'autre pendant votre édition est détectée au lieu d'être
+  écrasée.
+- **Visibilité** : modifiable par le propriétaire de la carte (et par manager/admin) seulement ;
+  le type est fixé à la création.
 - **Visualiser** : lecture de la carte ; pour une carte d'association, un clic sur une ligne la
   marque comme mémorisée, avec compteurs « mémorisées / à réviser », masquage des lignes acquises
   et mélange de l'ordre d'affichage.
-- **Réviser** : session en cartes à retourner pour l'association (glisser/déposer ou pouces,
-  choix du périmètre quand une partie est déjà mémorisée), parcours séquentiel pour la récitation.
+- **Réviser** : session en cartes à retourner pour l'association (pouces 👍 / 👎, choix du
+  périmètre quand une partie est déjà mémorisée ; en « tout réviser », une ligne ratée redevient à
+  réviser), parcours séquentiel pour la récitation.
   En fin de session, la carte se marque « en cours » ou « terminé ».
-- **Modération** : signalement par tout membre, suppression douce et restauration par
-  manager/admin, contrôlées par un trigger en base.
+- **Modération** : signalement par tout membre ; suppression douce, restauration et levée du
+  signalement par manager/admin, contrôlées par un trigger en base.
 - **PWA** : installable, mise à jour automatique vérifiée au démarrage puis toutes les heures.

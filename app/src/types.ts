@@ -18,6 +18,16 @@ export interface Card {
   updated_by: string | null;
 }
 
+// Colonnes chargées par la liste : tout sauf le contenu, inutile à l'affichage.
+export type CardSummary = Omit<Card, 'content'>;
+export const CARD_SUMMARY_COLUMNS = 'id, title, type, lang, visibility, status, owner_id, created_at, updated_at, updated_by';
+
+export const VISIBILITY_LABELS: Record<Visibility, string> = {
+  public: 'Publique',
+  unlisted: 'Non listée',
+  private: 'Privée',
+};
+
 export interface Progress {
   user_id: string;
   card_id: string;
@@ -33,10 +43,15 @@ export interface PairProgress {
   mastered_at: string;
 }
 
+// Une révision archive une version antérieure de la carte : son contenu, son
+// titre et sa langue, avec l'auteur et la date de CETTE version (migration
+// 0008). `title` et `lang` sont nuls pour les révisions antérieures à 0008.
 export interface CardRevision {
   id: number;
   card_id: string;
   content: string;
+  title: string | null;
+  lang: string | null;
   edited_by: string | null;
   edited_at: string;
 }

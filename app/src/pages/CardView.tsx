@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import type { CardOutletContext } from './CardPage';
 import { parseAssociation, parseRecitation, pairLineKey, shuffle } from '../lib/parseContent';
 import { supabase } from '../lib/supabase';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/auth';
+import { VISIBILITY_LABELS } from '../types';
 
 export default function CardView() {
   const { card, hideMastered, shuffleLines, setViewOptions } = useOutletContext<CardOutletContext>();
   const { user, loading: authLoading } = useAuth();
+  // L'identifiant, pas l'objet : `user` est recréé à chaque rafraîchissement
+  // du jeton, ce qui relancerait le chargement sans raison.
+  const userId = user?.id;
   const isAssociation = card.type === 'association';
 
   const pairs = useMemo(
@@ -25,11 +29,11 @@ export default function CardView() {
     let cancelled = false;
     async function load() {
       let mastered = new Set<string>();
-      if (user) {
+      if (userId) {
         const { data } = await supabase
           .from('pair_progress')
           .select('line_key')
-          .eq('user_id', user.id)
+          .eq('user_id', userId)
           .eq('card_id', card.id);
         if (cancelled) return;
         mastered = new Set((data ?? []).map((row) => row.line_key));
@@ -42,10 +46,16 @@ export default function CardView() {
     return () => {
       cancelled = true;
     };
-  }, [isAssociation, authLoading, user, card.id]);
+  }, [isAssociation, authLoading, userId, card.id]);
+
+  // Lignes dont l'écriture est en vol : un second clic avant la réponse
+  // pourrait faire arriver la suppression avant l'insertion (requêtes
+  // indépendantes), et laisser la base dans l'état inverse de l'écran.
+  const pendingKeys = useRef(new Set<string>());
 
   async function toggleMastered(key: string) {
-    if (!user) return;
+    if (!user || pendingKeys.current.has(key)) return;
+    pendingKeys.current.add(key);
     const wasMastered = masteredKeys.has(key);
     setMasteredKeys((prev) => {
       const next = new Set(prev);
@@ -59,6 +69,7 @@ export default function CardView() {
       : await supabase
           .from('pair_progress')
           .upsert({ user_id: user.id, card_id: card.id, line_key: key }, { onConflict: 'user_id,card_id,line_key' });
+    pendingKeys.current.delete(key);
     if (error) {
       setActionError(error.message);
       setMasteredKeys((prev) => {
@@ -94,7 +105,7 @@ export default function CardView() {
       <div className="card-meta">
         <span className={`badge badge-${card.type}`}>{isAssociation ? 'Association' : 'Récitation'}</span>
         <span className="badge">{card.lang}</span>
-        <span className="badge">{card.visibility}</span>
+        <span className="badge">{VISIBILITY_LABELS[card.visibility]}</span>
         {showMasteryUi && (
           <>
             <span className="badge badge-mastered-count">{masteredCount} mémorisées</span>
