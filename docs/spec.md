@@ -1,6 +1,6 @@
 # Spécification — Carnet de mémoire collaboratif
 
-Statut : v2 — décrit l'application telle qu'elle est implémentée
+Statut : v3 — décrit l'application telle qu'elle est implémentée
 Dernière mise à jour : 2026-12-20
 
 ---
@@ -223,57 +223,82 @@ côté client et la condition de course associée.
 
 ## 6. Parcours utilisateur
 
-1. **Créer une carte** : titre, type, langue, visibilité, contenu. Le type est fixé à la création
-   (il détermine l'interprétation du contenu) ; tout le reste est modifiable ensuite.
-2. **Visualiser** (`/cards/:id`) : le contenu parsé. Pour une carte d'association, un clic sur une
-   ligne bascule sa mémorisation, les compteurs « mémorisées / à réviser » se mettent à jour, et
-   le tiroir d'options permet de masquer les lignes acquises ou de mélanger l'affichage.
-3. **Éditer** (`/cards/:id/edit`) : zone de texte brut → une seule requête `update`, conditionnée
-   à `updated_at` : si quelqu'un a modifié la carte entre-temps, rien n'est écrit, la version
-   courante est rechargée et le formulaire garde la saisie (réenregistrer remplace l'autre
-   version, qui part dans l'historique). Le trigger `archive_card_revision` archive la version
-   précédente (contenu, titre, langue, auteur, date) avant écriture. L'historique se consulte
-   (aperçu de chaque version) et se restaure, après confirmation, par n'importe quel utilisateur
-   authentifié. La visibilité n'est proposée qu'au propriétaire et à la modération.
-4. **Réviser une association** (`/cards/:id/review`) : file de cartes à retourner, dans le
-   désordre. Si une partie des lignes est déjà mémorisée, l'utilisateur choisit son périmètre
-   (« ce qui reste » ou « tout »). Pouce en haut : la ligne est mémorisée et passe sur la pile
-   « ok » ; pouce en bas : elle revient 4 à 7 cartes plus loin (en dernier s'il en reste moins —
-   `src/lib/reviewQueue.ts`), et redevient « à réviser » si elle était mémorisée. Les écritures partent sans bloquer l'enchaînement, dans l'ordre des
-   gestes, et la fin de session attend qu'elles soient passées avant de relire ou d'écrire le
-   statut.
-5. **Réciter** : parcours séquentiel, une phrase à la fois, dans l'ordre du texte.
-6. **Fin de session** : la carte se marque « terminé » ou « en cours » (R3/R4), ou l'utilisateur
-   relance un cycle — ce qui, si tout était mémorisé, efface la mémorisation pour tout reproposer.
-7. **Signaler / supprimer / restaurer / lever un signalement** : changement de `status`, accepté
-   ou refusé par la base selon le rôle (§4.3). La suppression demande confirmation.
+L'interface est conçue pour le téléphone d'abord : une colonne, une barre supérieure par écran
+(retour, titre, une action), et l'action principale de chaque écran fixée en bas, à portée de
+pouce. Depuis la liste, une révision démarre en **un geste** (bouton ▶ de chaque carte, ou
+section « À reprendre »).
+
+1. **Liste** (`/`) : recherche par titre (sans accents ni casse), filtres en puces (toutes, en
+   cours, terminées, associations, récitations, corbeille s'il y a des cartes supprimées visibles),
+   section « À reprendre » (cartes en cours), rendu progressif par lots de 40. Seules la
+   progression et la modération sont signalées par carte ; la langue et la visibilité publique
+   ne sont plus affichées.
+2. **Créer une carte** (`/cards/new`, connecté uniquement — un visiteur est renvoyé vers la
+   connexion puis ramené ici) : type choisi par deux tuiles (fixé à la création), titre, contenu
+   avec compteur en direct des paires/phrases et des lignes ignorées ; langue (liste fermée de
+   codes ISO 639-1) et visibilité repliées sous « Réglages ».
+3. **Visualiser** (`/cards/:id`) : titre, type, nombre d'éléments, contenu parsé. Pour une carte
+   d'association et un utilisateur connecté : progression « x / n sues », filtre « Toutes / À
+   revoir », et un tap sur une ligne bascule sa mémorisation (case cochée visible). Le menu ⋯
+   regroupe modifier, signaler, et pour la modération restaurer / lever le signalement /
+   supprimer, chaque geste sensible étant confirmé.
+4. **Éditer** (`/cards/:id/edit`) : mêmes champs qu'à la création (sans le type). Une seule
+   requête `update`, conditionnée à `updated_at` : si quelqu'un a modifié la carte entre-temps,
+   rien n'est écrit, la version courante est rechargée et le formulaire garde la saisie
+   (réenregistrer remplace l'autre version, qui part dans l'historique). Un enregistrement réussi
+   ramène à la carte. Le trigger `archive_card_revision` archive la version précédente (contenu,
+   titre, langue, auteur, date). L'historique, replié, se consulte et se restaure après
+   confirmation. La visibilité n'est modifiable que par le propriétaire et la modération.
+5. **Réviser une association** (`/cards/:id/review`) : la session démarre directement sur les
+   lignes qui restent à apprendre, ou sur toutes s'il n'en reste aucune. La carte se retourne au
+   toucher ; on y répond en la glissant (droite : je savais, gauche : à revoir), par les deux
+   boutons du bas ou au clavier (espace, ← →). « Je savais » mémorise la ligne ; « à revoir » la
+   fait revenir 4 à 7 cartes plus loin (en dernier s'il en reste moins — `src/lib/reviewQueue.ts`)
+   et la remet à réviser si elle était mémorisée. Les écritures partent sans bloquer
+   l'enchaînement, dans l'ordre des gestes ; la fin de session attend qu'elles soient passées.
+6. **Fin de session d'association — statut automatique** : un **sans-faute** (aucune carte « à
+   revoir » pendant la session) enregistre la révision en `termine` (R4, qui purge les lignes
+   mémorisées par R3) ; sinon en `en_cours`. L'écran affiche le score du premier coup et propose
+   « Revoir mes erreurs » (s'il y en a) et « Tout rejouer ».
+7. **Réciter** : la première phrase se récite de tête, puis chaque tap (n'importe où sur le
+   texte, ou le bouton du bas) dévoile la phrase suivante. En fin de parcours, la révision est
+   enregistrée sans rétrograder une récitation déjà `termine` (sinon `en_cours`) ; faute de mesure
+   ligne à ligne, l'utilisateur déclare lui-même « Je la connais par cœur » (`termine`).
+8. **Signaler / supprimer / restaurer / lever un signalement** : changement de `status`, accepté
+   ou refusé par la base selon le rôle (§4.3), après confirmation.
 
 ---
 
 ## 7. Frontend
 
 - React 19 (SPA) + React Router, client `@supabase/supabase-js`, build Vite, PWA
-  (`vite-plugin-pwa`, mise à jour automatique vérifiée au démarrage puis toutes les heures).
+  (`vite-plugin-pwa`, mise à jour automatique vérifiée au démarrage puis toutes les heures ;
+  icônes SVG, PNG 192/512, maskable et `apple-touch-icon` dans `public/`).
 - Pas de bibliothèque d'état : l'état serveur est rechargé par écran, la session vit dans
   `AuthContext`.
+- Identité visuelle « papier et encre » (`src/index.css`) : fond papier chaud, indigo pour les
+  associations, vermillon pour les récitations ; Fraunces (titres, axe SOFT) et Figtree (texte),
+  polices variables embarquées. Mode sombre par `prefers-color-scheme`, encoches gérées
+  (`viewport-fit=cover`, `safe-area-inset`), cibles tactiles ≥ 44 px, champs à 16 px (pas de
+  zoom iOS), animations coupées par `prefers-reduced-motion`.
 
 | Fichier | Rôle |
 |---|---|
-| `src/App.tsx` | Routes : liste, login, création, et carte (`/cards/:id`) avec ses onglets |
+| `src/App.tsx` | Routes : liste, login, création, et carte (`/cards/:id`) avec ses sous-écrans |
 | `src/context/AuthContext.tsx` | Fournisseur de session Supabase, rôle de l'utilisateur, méthodes de connexion |
 | `src/context/auth.ts` | Contexte d'authentification et hook `useAuth` |
-| `src/components/Nav.tsx` | Barre supérieure et menu utilisateur |
-| `src/components/OptionsDrawer.tsx` | Tiroir latéral générique : navigation, filtres, actions |
-| `src/pages/CardsList.tsx` | Liste et filtres (type, en cours, cartes supprimées) |
-| `src/pages/CardPage.tsx` | Chargement de la carte, tiroir d'options, actions de modération ; fournit le contexte d'`Outlet` à ses onglets |
-| `src/pages/CardView.tsx` | Onglet Visualiser, mémorisation ligne à ligne |
-| `src/pages/CardEditForm.tsx` | Onglet Éditer, historique et restauration |
-| `src/pages/ReviewSession.tsx` | Onglet Réviser (association et récitation) |
+| `src/components/AppBar.tsx` | Barre supérieure de chaque écran (retour, titre, action) |
+| `src/components/Sheet.tsx` | Panneau du bas : menu d'actions (`SheetAction`) et confirmation (`ConfirmSheet`) |
+| `src/components/CardFields.tsx` | Champs communs à la création et à l'édition |
+| `src/components/Toaster.tsx` | Messages éphémères, émis par `toast()` (`src/lib/toast.ts`) |
+| `src/components/Icons.tsx`, `Logo.tsx`, `ProgressBar.tsx` | Icônes au trait, logo, barre de progression |
+| `src/pages/CardsList.tsx` | Liste, recherche, filtres, « À reprendre » |
+| `src/pages/CardPage.tsx` | Chargement de la carte, menu d'actions et modération ; fournit le contexte d'`Outlet` |
+| `src/pages/CardView.tsx` | Visualiser, mémorisation ligne à ligne |
+| `src/pages/CardEditForm.tsx` | Éditer, historique et restauration |
+| `src/pages/ReviewSession.tsx` | Réviser (association : glissement et statut automatique ; récitation) |
 | `src/lib/parseContent.ts` | Parsing du contenu, clé de ligne, mélange |
-
-Les options d'affichage propres à un onglet (masquer les lignes mémorisées, mélanger) sont rendues
-par `CardPage` dans son tiroir : l'onglet déclare via `setViewOptions` celles qui s'appliquent, et
-lit leur état dans le contexte d'`Outlet`.
+| `src/lib/languages.ts` | Liste fermée des langues et leurs noms en français |
 
 ---
 
@@ -317,7 +342,7 @@ lit leur état dans le contexte d'`Outlet`.
 ## 9. Hors périmètre
 
 - Co-édition temps réel (CRDT / WebSockets).
-- Répétition espacée algorithmique (SM-2/FSRS) : le statut de carte reste binaire et manuel, et la
+- Répétition espacée algorithmique (SM-2/FSRS) : le statut de carte reste binaire (automatique en fin de session d'association, déclaré par l'utilisateur pour une récitation), et la
   mémorisation par ligne reste un simple booléen sans planification.
 - Classements ou comparaison sociale des scores.
 - Export/import multi-format (CSV, Anki `.apkg`, etc.).

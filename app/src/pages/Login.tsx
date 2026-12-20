@@ -1,13 +1,20 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/auth';
+import AppBar from '../components/AppBar';
+import Logo from '../components/Logo';
 
 type Mode = 'password' | 'magiclink';
 type PasswordAction = 'signin' | 'signup';
 
 export default function Login() {
-  const { signInWithEmail, signInWithPassword, signUpWithPassword } = useAuth();
+  const { user, signInWithEmail, signInWithPassword, signUpWithPassword } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  // Retour à l'écran qui a demandé la connexion (création, édition) ; seuls
+  // les chemins internes sont acceptés.
+  const nextParam = searchParams.get('next');
+  const next = nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//') ? nextParam : '/';
 
   const [mode, setMode] = useState<Mode>('password');
   const [passwordAction, setPasswordAction] = useState<PasswordAction>('signin');
@@ -45,39 +52,53 @@ export default function Login() {
     if (passwordAction === 'signup') {
       setStatus('sent');
     } else {
-      navigate('/');
+      navigate(next, { replace: true });
     }
   }
 
-  if (mode === 'magiclink' && status === 'sent') {
-    return (
-      <div className="panel">
-        <p>
-          Un lien de connexion a été envoyé à <strong>{email}</strong>. Ouvrez-le pour vous
-          connecter.
-        </p>
-      </div>
-    );
-  }
+  // Déjà connecté (retour de lien magique, onglet resté ouvert) : rien à faire ici.
+  if (user && status !== 'sent') return <Navigate to={next} replace />;
 
-  if (mode === 'password' && passwordAction === 'signup' && status === 'sent') {
+  if (status === 'sent') {
     return (
-      <div className="panel">
-        <p>
-          Un email de confirmation a été envoyé à <strong>{email}</strong>. Ouvrez-le pour
-          activer votre compte, puis connectez-vous avec votre mot de passe.
-        </p>
-      </div>
+      <>
+        <AppBar back="/" />
+        <main className="screen auth">
+          <div className="auth-hero">
+            <Logo size={56} />
+            <h1 className="auth-title">Vérifiez vos emails</h1>
+            <p className="auth-text">
+              {mode === 'magiclink' ? (
+                <>
+                  Un lien de connexion a été envoyé à <strong>{email}</strong>. Ouvrez-le sur cet appareil pour vous
+                  connecter.
+                </>
+              ) : (
+                <>
+                  Un email de confirmation a été envoyé à <strong>{email}</strong>. Ouvrez-le pour activer votre
+                  compte, puis connectez-vous avec votre mot de passe.
+                </>
+              )}
+            </p>
+          </div>
+        </main>
+      </>
     );
   }
 
   return (
-    <div className="panel">
-      <h2>Se connecter</h2>
-      <div className="mode-tabs" role="group" aria-label="Méthode de connexion">
+    <>
+    <AppBar back="/" />
+    <main className="screen auth">
+      <div className="auth-hero">
+        <Logo size={56} />
+        <h1 className="auth-title">{passwordAction === 'signup' && mode === 'password' ? 'Créer un compte' : 'Bon retour !'}</h1>
+        <p className="auth-text">Apprenez par cœur, une carte à la fois.</p>
+      </div>
+      <div className="segmented segmented-block" role="group" aria-label="Méthode de connexion">
         <button
           type="button"
-          className={mode === 'password' ? 'active' : ''}
+          aria-pressed={mode === 'password'}
           onClick={() => {
             setMode('password');
             setStatus('idle');
@@ -88,7 +109,7 @@ export default function Login() {
         </button>
         <button
           type="button"
-          className={mode === 'magiclink' ? 'active' : ''}
+          aria-pressed={mode === 'magiclink'}
           onClick={() => {
             setMode('magiclink');
             setStatus('idle');
@@ -100,7 +121,7 @@ export default function Login() {
       </div>
 
       {mode === 'password' ? (
-        <form onSubmit={handlePasswordSubmit}>
+        <form className="form" onSubmit={handlePasswordSubmit}>
           <label htmlFor="email">Adresse email</label>
           <input
             id="email"
@@ -109,6 +130,8 @@ export default function Login() {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="vous@exemple.fr"
+            autoComplete="email"
+            inputMode="email"
           />
           <label htmlFor="password">Mot de passe</label>
           <input
@@ -120,7 +143,7 @@ export default function Login() {
             onChange={(e) => setPassword(e.target.value)}
             autoComplete={passwordAction === 'signin' ? 'current-password' : 'new-password'}
           />
-          <button type="submit" disabled={status === 'sending'}>
+          <button type="submit" className="btn btn-primary btn-block btn-large" disabled={status === 'sending'}>
             {status === 'sending'
               ? 'Envoi…'
               : passwordAction === 'signin'
@@ -128,7 +151,7 @@ export default function Login() {
                 : 'Créer le compte'}
           </button>
           {error && <p className="error">{error}</p>}
-          <p className="hint">
+          <p className="hint auth-switch">
             {passwordAction === 'signin' ? (
               <>
                 Pas encore de compte ?{' '}
@@ -163,7 +186,8 @@ export default function Login() {
           </p>
         </form>
       ) : (
-        <form onSubmit={handleMagicLinkSubmit}>
+        <form className="form" onSubmit={handleMagicLinkSubmit}>
+          <p className="hint">Recevez un lien de connexion par email, sans mot de passe.</p>
           <label htmlFor="magiclink-email">Adresse email</label>
           <input
             id="magiclink-email"
@@ -172,13 +196,16 @@ export default function Login() {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="vous@exemple.fr"
+            autoComplete="email"
+            inputMode="email"
           />
-          <button type="submit" disabled={status === 'sending'}>
+          <button type="submit" className="btn btn-primary btn-block btn-large" disabled={status === 'sending'}>
             {status === 'sending' ? 'Envoi…' : 'Recevoir un lien magique'}
           </button>
           {error && <p className="error">{error}</p>}
         </form>
       )}
-    </div>
+    </main>
+    </>
   );
 }
