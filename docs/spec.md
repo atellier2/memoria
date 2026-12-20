@@ -238,8 +238,8 @@ côté client et la condition de course associée.
 4. **Réviser une association** (`/cards/:id/review`) : file de cartes à retourner, dans le
    désordre. Si une partie des lignes est déjà mémorisée, l'utilisateur choisit son périmètre
    (« ce qui reste » ou « tout »). Pouce en haut : la ligne est mémorisée et passe sur la pile
-   « ok » ; pouce en bas : elle repart plus loin dans la pile à réviser, et redevient « à réviser »
-   si elle était mémorisée. Les écritures partent sans bloquer l'enchaînement, dans l'ordre des
+   « ok » ; pouce en bas : elle revient 4 à 7 cartes plus loin (en dernier s'il en reste moins —
+   `src/lib/reviewQueue.ts`), et redevient « à réviser » si elle était mémorisée. Les écritures partent sans bloquer l'enchaînement, dans l'ordre des
    gestes, et la fin de session attend qu'elles soient passées avant de relire ou d'écrire le
    statut.
 5. **Réciter** : parcours séquentiel, une phrase à la fois, dans l'ordre du texte.

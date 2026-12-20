@@ -5,6 +5,7 @@ import type { ProgressStatus } from '../types';
 import { useAuth } from '../context/auth';
 import { parseAssociation, parseRecitation, pairLineKey, shuffle } from '../lib/parseContent';
 import type { CardOutletContext } from './CardPage';
+import { requeuePosition } from '../lib/reviewQueue';
 
 const FLING_DISTANCE = 500;
 const FLING_DURATION = 200;
@@ -317,8 +318,8 @@ export default function ReviewSession() {
     if (rest.length === 0) setFinished(true);
   }
 
-  // Puts the current pair back into the "to review" pile (at a random spot
-  // further down) and shows the next one. Une ligne déjà mémorisée (périmètre
+  // Puts the current pair back into the "to review" pile (a few cards further
+  // down, see requeuePosition) and shows the next one. Une ligne déjà mémorisée (périmètre
   // « Tout réviser ») qu'on ne savait plus redevient à réviser.
   function finalizeRequeue() {
     setRevealed(false);
@@ -342,7 +343,7 @@ export default function ReviewSession() {
         );
       }
     }
-    const insertAt = rest.length === 0 ? 0 : 1 + Math.floor(Math.random() * rest.length);
+    const insertAt = requeuePosition(rest.length);
     setQueue([...rest.slice(0, insertAt), completed, ...rest.slice(insertAt)]);
   }
 
