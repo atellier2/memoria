@@ -1,64 +1,45 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useParams } from 'react-router-dom';
+import { Outlet, useNavigate, useParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import type { Card, CardStatus } from '../types';
 import { useAuth } from '../context/auth';
-import OptionsDrawer from '../components/OptionsDrawer';
+import AppBar from '../components/AppBar';
+import Sheet, { ConfirmSheet, SheetAction } from '../components/Sheet';
+import { toast } from '../lib/toast';
+import { IconEdit, IconFlag, IconRestore, IconTrash } from '../components/Icons';
 
 export interface CardOutletContext {
   card: Card;
   setCard: (card: Card) => void;
-  // Renvoie le message d'erreur de la base, ou null : l'onglet Éditer
-  // l'affiche lui-même (le tiroir, où s'affichent les autres erreurs de
-  // statut, est fermé à ce moment-là).
-  onDeleteCard: () => Promise<string | null>;
-  deletingCard: boolean;
-  canDelete: boolean;
+  // Ouvre le menu d'actions de la carte (modifier, signaler, modérer) ; nul
+  // quand aucune action n'est possible, le bouton ⋯ est alors masqué.
+  openMenu: (() => void) | null;
   // Propriétaire ou manager/admin : seuls autorisés à changer la visibilité
   // (règle portée par la base, migration 0008).
   canChangeVisibility: boolean;
-  // Les options d'affichage de CardView vivent dans le drawer de cette page :
-  // CardView signale lesquelles s'appliquent et lit leur état, mais ne rend
-  // plus son propre menu.
-  hideMastered: boolean;
-  setHideMastered: (value: boolean) => void;
-  shuffleLines: boolean;
-  setViewOptions: (options: ViewOptions) => void;
 }
 
-export interface ViewOptions {
-  canHideMastered: boolean;
-  canShuffle: boolean;
-}
-
-const NO_VIEW_OPTIONS: ViewOptions = { canHideMastered: false, canShuffle: false };
-
-const STATUS_LABELS: Record<CardStatus, string> = {
-  normal: 'Normale',
-  signalee: 'Signalée',
-  deleted: 'Supprimée',
+const STATUS_TOASTS: Record<CardStatus, string> = {
+  normal: 'Carte remise en circulation',
+  signalee: 'Carte signalée à la modération',
+  deleted: 'Carte supprimée',
 };
 
 export default function CardPage() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const { user, role } = useAuth();
   const canModerate = role === 'manager' || role === 'admin';
   const [card, setCard] = useState<Card | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirm, setConfirm] = useState<'report' | 'delete' | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusSaving, setStatusSaving] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [hideMastered, setHideMastered] = useState(false);
-  const [shuffleLines, setShuffleLines] = useState(false);
-  const [viewOptions, setViewOptions] = useState<ViewOptions>(NO_VIEW_OPTIONS);
 
   useEffect(() => {
     let cancelled = false;
-    // Les options d'affichage et l'erreur de statut valent pour une carte :
-    // on ne les transporte pas sur la suivante.
-    setHideMastered(false);
-    setShuffleLines(false);
     setStatusError(null);
     async function load() {
       setLoading(true);
@@ -86,11 +67,10 @@ export default function CardPage() {
     };
   }, [id]);
 
-  async function changeStatus(status: CardStatus): Promise<string | null> {
-    if (!card) return null;
+  async function changeStatus(status: CardStatus) {
+    if (!card) return;
     setStatusSaving(true);
     setStatusError(null);
-    let failure: string | null = null;
     try {
       const { data, error } = await supabase
         .from('cards')
@@ -98,129 +78,142 @@ export default function CardPage() {
         .eq('id', card.id)
         .select('*')
         .single();
-      if (error) failure = error.message;
-      else setCard(data as Card);
+      if (error) {
+        setStatusError(error.message);
+        return;
+      }
+      setCard(data as Card);
+      setConfirm(null);
+      setMenuOpen(false);
+      toast(STATUS_TOASTS[status]);
+      if (status === 'deleted') navigate('/');
     } catch (err) {
-      failure = err instanceof Error ? err.message : 'Erreur réseau.';
+      setStatusError(err instanceof Error ? err.message : 'Erreur réseau.');
     } finally {
       setStatusSaving(false);
     }
-    setStatusError(failure);
-    return failure;
   }
 
-  if (loading) return <p>Chargement…</p>;
-  if (error) return <p className="error">{error}</p>;
-  if (!card) return <p>Carte introuvable.</p>;
+  if (loading || error || !card) {
+    return (
+      <>
+        <AppBar back="/" />
+        <main className="screen">
+          {loading ? (
+            <div className="skeleton-block" aria-busy="true" aria-label="Chargement" />
+          ) : error ? (
+            <p className="error">{error}</p>
+          ) : (
+            <div className="empty">
+              <p className="empty-title">Carte introuvable.</p>
+              <p className="hint">Elle a peut-être été supprimée, ou elle est privée.</p>
+            </div>
+          )}
+        </main>
+      </>
+    );
+  }
 
-  // Le mélange est ouvert aux visiteurs non connectés, la modération non : on
-  // conditionne chaque action plutôt que la section entière.
   // Un manager remet en circulation une carte supprimée, ou lève le
   // signalement d'une carte signalée : dans les deux cas, retour à 'normal'.
   const canRestore = Boolean(user) && canModerate && card.status !== 'normal';
-  // Signaler ne vaut que pour une carte normale : la base refuse le reste
-  // (une carte supprimée ne se remet pas en circulation par un signalement).
+  // Signaler ne vaut que pour une carte normale : la base refuse le reste.
   const canReport = Boolean(user) && card.status === 'normal';
-  const showActions = viewOptions.canShuffle || canRestore || canReport;
+  const canDelete = Boolean(user) && canModerate && card.status !== 'deleted';
+  const canEdit = Boolean(user);
+  const hasMenu = canEdit || canRestore || canReport || canDelete;
 
   return (
-    <div>
-      <h2>{card.title}</h2>
-      {card.status !== 'normal' && (
-        <div className="card-meta">
-          <span className={`badge badge-cardstatus-${card.status}`}>{STATUS_LABELS[card.status]}</span>
-        </div>
-      )}
-      <button
-        type="button"
-        className="options-trigger options-trigger-floating"
-        onClick={() => setDrawerOpen(true)}
-        aria-haspopup="dialog"
-        aria-label="Options"
-      >
-        ⋮
-      </button>
-      <OptionsDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        title="Options"
-        navigation={
-          <nav className="mode-tabs mode-tabs-vertical">
-            <NavLink to={`/cards/${card.id}`} end onClick={() => setDrawerOpen(false)}>
-              👁️ Visualiser
-            </NavLink>
-            {user && (
-              <NavLink to={`/cards/${card.id}/edit`} onClick={() => setDrawerOpen(false)}>
-                ✏️ Éditer
-              </NavLink>
-            )}
-            <NavLink to={`/cards/${card.id}/review`} onClick={() => setDrawerOpen(false)}>
-              🎯 Réviser
-            </NavLink>
-          </nav>
+    <>
+      <Sheet open={menuOpen} onClose={() => setMenuOpen(false)} title={card.title}>
+        {canEdit && (
+          <SheetAction
+            icon={<IconEdit />}
+            onClick={() => {
+              setMenuOpen(false);
+              navigate(`/cards/${card.id}/edit`);
+            }}
+          >
+            Modifier
+          </SheetAction>
+        )}
+        {canRestore && (
+          <SheetAction icon={<IconRestore />} onClick={() => changeStatus('normal')} disabled={statusSaving}>
+            {card.status === 'deleted' ? 'Restaurer la carte' : 'Lever le signalement'}
+          </SheetAction>
+        )}
+        {canReport && (
+          <SheetAction
+            icon={<IconFlag />}
+            onClick={() => {
+              setMenuOpen(false);
+              setConfirm('report');
+            }}
+          >
+            Signaler un contenu inapproprié
+          </SheetAction>
+        )}
+        {canDelete && (
+          <SheetAction
+            icon={<IconTrash />}
+            tone="danger"
+            onClick={() => {
+              setMenuOpen(false);
+              setConfirm('delete');
+            }}
+          >
+            Supprimer
+          </SheetAction>
+        )}
+        {statusError && <p className="error">{statusError}</p>}
+      </Sheet>
+
+      <ConfirmSheet
+        open={confirm === 'report'}
+        title="Signaler cette carte ?"
+        message={
+          <>
+            La modération sera prévenue et examinera son contenu.
+            {statusError && <p className="error">{statusError}</p>}
+          </>
         }
-        filters={
-          viewOptions.canHideMastered ? (
-            <button
-              type="button"
-              className={`filter-toggle${hideMastered ? ' active' : ''}`}
-              aria-pressed={hideMastered}
-              onClick={() => setHideMastered(!hideMastered)}
-            >
-              <span className="filter-toggle-check" aria-hidden="true" />
-              Masquer les lignes déjà mémorisées
-            </button>
-          ) : undefined
-        }
-        actions={
-          showActions ? (
-            <>
-              {viewOptions.canShuffle && (
-                <button
-                  type="button"
-                  className={`filter-toggle filter-toggle-plain${shuffleLines ? ' active' : ''}`}
-                  aria-pressed={shuffleLines}
-                  onClick={() => setShuffleLines(!shuffleLines)}
-                >
-                  🔀 Mélanger les lignes
-                </button>
-              )}
-              {canRestore && (
-                <button type="button" onClick={() => changeStatus('normal')} disabled={statusSaving}>
-                  {card.status === 'deleted' ? '♻️ Restaurer' : '✅ Lever le signalement'}
-                </button>
-              )}
-              {canReport && (
-                <button
-                  type="button"
-                  className="status-action-subtle"
-                  onClick={() => changeStatus('signalee')}
-                  disabled={statusSaving}
-                >
-                  🚩 Signaler
-                </button>
-              )}
-              {statusError && <p className="error">{statusError}</p>}
-            </>
-          ) : undefined
-        }
+        confirmLabel="Signaler"
+        busy={statusSaving}
+        onConfirm={() => changeStatus('signalee')}
+        onCancel={() => {
+          setConfirm(null);
+          setStatusError(null);
+        }}
       />
+      <ConfirmSheet
+        open={confirm === 'delete'}
+        title="Supprimer cette carte ?"
+        message={
+          <>
+            « {card.title} » disparaîtra de la liste. Un manager pourra la restaurer.
+            {statusError && <p className="error">{statusError}</p>}
+          </>
+        }
+        confirmLabel="Supprimer"
+        tone="danger"
+        busy={statusSaving}
+        onConfirm={() => changeStatus('deleted')}
+        onCancel={() => {
+          setConfirm(null);
+          setStatusError(null);
+        }}
+      />
+
       <Outlet
         context={
           {
             card,
             setCard,
-            onDeleteCard: () => changeStatus('deleted'),
-            deletingCard: statusSaving,
-            canDelete: canModerate,
+            openMenu: hasMenu ? () => setMenuOpen(true) : null,
             canChangeVisibility: Boolean(user) && (user?.id === card.owner_id || canModerate),
-            hideMastered,
-            setHideMastered,
-            shuffleLines,
-            setViewOptions,
           } satisfies CardOutletContext
         }
       />
-    </div>
+    </>
   );
 }

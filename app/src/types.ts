@@ -28,6 +28,22 @@ export const VISIBILITY_LABELS: Record<Visibility, string> = {
   private: 'Privée',
 };
 
+export const VISIBILITY_HINTS: Record<Visibility, string> = {
+  public: 'Visible de tous dans la liste',
+  unlisted: 'Accessible par lien uniquement',
+  private: 'Visible de vous seul',
+};
+
+export const TYPE_LABELS: Record<CardType, string> = {
+  association: 'Association',
+  recitation: 'Récitation',
+};
+
+export const TYPE_HINTS: Record<CardType, string> = {
+  association: 'Indice → réponse, révisés dans le désordre',
+  recitation: 'Un texte appris phrase par phrase',
+};
+
 export interface Progress {
   user_id: string;
   card_id: string;
