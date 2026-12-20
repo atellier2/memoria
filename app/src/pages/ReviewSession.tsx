@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import type { ProgressStatus } from '../types';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/auth';
 import { parseAssociation, parseRecitation, pairLineKey, shuffle } from '../lib/parseContent';
 import type { CardOutletContext } from './CardPage';
 
@@ -89,6 +89,9 @@ function DeckPile({ count, label, variant }: { count: number; label: string; var
 export default function ReviewSession() {
   const { card } = useOutletContext<CardOutletContext>();
   const { user, loading: authLoading } = useAuth();
+  // L'identifiant, pas l'objet : `user` est recréé à chaque rafraîchissement
+  // du jeton, ce qui relancerait les chargements sans raison.
+  const userId = user?.id;
   const isAssociation = card.type === 'association';
 
   const allPairs = useMemo(() => (isAssociation ? buildPairs(card.content) : []), [isAssociation, card.content]);
@@ -115,6 +118,26 @@ export default function ReviewSession() {
   const [isAnimating, setIsAnimating] = useState(false);
   const currentLineRef = useRef<HTMLParagraphElement>(null);
 
+  // Les écritures de mémorisation partent pendant la session sans bloquer
+  // l'enchaînement des cartes, mais elles sont chaînées : elles arrivent en
+  // base dans l'ordre des gestes, et tout ce qui lit ou réécrit la
+  // progression (statut de fin, record_review, remise à zéro) attend d'abord
+  // qu'elles soient toutes passées. Sans ça, la dernière ligne mémorisée
+  // pouvait arriver après la purge de « terminé » et remettre la carte en
+  // cours (R1), ou le statut relu en fin de session être déjà périmé.
+  const writeChain = useRef<Promise<void>>(Promise.resolve());
+
+  function enqueueWrite(write: () => PromiseLike<{ error: { message: string } | null }>) {
+    writeChain.current = writeChain.current.then(async () => {
+      try {
+        const { error } = await write();
+        if (error) setActionError(error.message);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Erreur réseau.');
+      }
+    });
+  }
+
   useEffect(() => {
     if (index >= 0) {
       currentLineRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -123,17 +146,15 @@ export default function ReviewSession() {
 
   useEffect(() => {
     let cancelled = false;
-    if (!user) {
+    if (!userId) {
       setStatusLoaded(true);
       return;
     }
     setStatusLoaded(false);
-    supabase
-      .from('progress')
-      .select('status')
-      .eq('user_id', user.id)
-      .eq('card_id', card.id)
-      .maybeSingle()
+    writeChain.current
+      .then(() =>
+        supabase.from('progress').select('status').eq('user_id', userId).eq('card_id', card.id).maybeSingle(),
+      )
       .then(({ data }) => {
         if (cancelled) return;
         setStatus(data?.status ?? null);
@@ -145,7 +166,7 @@ export default function ReviewSession() {
     // `finished` : le statut a pu changer en cours de session (mémoriser une
     // ligne met la carte en cours, côté base), on le relit plutôt que de le
     // prédire ici.
-  }, [user, card.id, finished]);
+  }, [userId, card.id, finished]);
 
   // Charge les lignes déjà mémorisées pour cette carte. On attend que
   // l'authentification soit résolue (authLoading) avant de lancer la requête,
@@ -156,11 +177,13 @@ export default function ReviewSession() {
     let cancelled = false;
     async function load() {
       let mastered = new Set<string>();
-      if (user) {
+      if (userId) {
+        await writeChain.current;
+        if (cancelled) return;
         const { data } = await supabase
           .from('pair_progress')
           .select('line_key')
-          .eq('user_id', user.id)
+          .eq('user_id', userId)
           .eq('card_id', card.id);
         if (cancelled) return;
         mastered = new Set((data ?? []).map((row) => row.line_key));
@@ -175,7 +198,7 @@ export default function ReviewSession() {
     };
     // `masteryReloadKey` : après enregistrement d'une révision, la base a pu
     // purger les lignes mémorisées (achèvement) — on relit l'état réel.
-  }, [isAssociation, authLoading, user, card.id, masteryReloadKey]);
+  }, [isAssociation, authLoading, userId, card.id, masteryReloadKey]);
 
   // Remet à zéro la file une fois qu'on change de carte.
   useEffect(() => {
@@ -208,6 +231,7 @@ export default function ReviewSession() {
     setSaving(true);
     setActionError(null);
     try {
+      await writeChain.current;
       const { data, error } = await supabase
         .rpc('record_review', { p_card_id: card.id, p_status: newStatus })
         .single();
@@ -231,6 +255,7 @@ export default function ReviewSession() {
         setResetting(true);
         setActionError(null);
         if (user) {
+          await writeChain.current;
           const { error } = await supabase
             .from('pair_progress')
             .delete()
@@ -280,26 +305,43 @@ export default function ReviewSession() {
     setQueue(rest);
     setMasteredKeys((prev) => new Set(prev).add(completed.key));
     if (user) {
-      supabase
-        .from('pair_progress')
-        .upsert(
-          { user_id: user.id, card_id: card.id, line_key: completed.key },
-          { onConflict: 'user_id,card_id,line_key' },
-        )
-        .then(({ error }) => {
-          if (error) setActionError(error.message);
-        });
+      enqueueWrite(() =>
+        supabase
+          .from('pair_progress')
+          .upsert(
+            { user_id: user.id, card_id: card.id, line_key: completed.key },
+            { onConflict: 'user_id,card_id,line_key' },
+          ),
+      );
     }
     if (rest.length === 0) setFinished(true);
   }
 
   // Puts the current pair back into the "to review" pile (at a random spot
-  // further down) and shows the next one.
+  // further down) and shows the next one. Une ligne déjà mémorisée (périmètre
+  // « Tout réviser ») qu'on ne savait plus redevient à réviser.
   function finalizeRequeue() {
     setRevealed(false);
     setFlyX(0);
     setIsAnimating(false);
     const [completed, ...rest] = queue;
+    if (masteredKeys.has(completed.key)) {
+      setMasteredKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(completed.key);
+        return next;
+      });
+      if (user) {
+        enqueueWrite(() =>
+          supabase
+            .from('pair_progress')
+            .delete()
+            .eq('user_id', user.id)
+            .eq('card_id', card.id)
+            .eq('line_key', completed.key),
+        );
+      }
+    }
     const insertAt = rest.length === 0 ? 0 : 1 + Math.floor(Math.random() * rest.length);
     setQueue([...rest.slice(0, insertAt), completed, ...rest.slice(insertAt)]);
   }

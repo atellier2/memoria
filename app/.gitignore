@@ -12,8 +12,9 @@ dist
 dist-ssr
 *.local
 
-# Env files (publishable key is safe client-side, but keep local config out of git)
-.env
+# Env files. `.env` is versioned on purpose: it only holds the project URL and the
+# publishable key, which ship in the bundle anyway, and CI builds from it (see README).
+# Local overrides (.env.local, .env.development...) stay out of git.
 .env.*
 !.env.example
 

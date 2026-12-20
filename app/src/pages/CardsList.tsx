@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import type { Card, CardType, Progress } from '../types';
-import { useAuth } from '../context/AuthContext';
+import { CARD_SUMMARY_COLUMNS, type CardSummary, type CardType, type ProgressStatus } from '../types';
+import { useAuth } from '../context/auth';
 import OptionsDrawer from '../components/OptionsDrawer';
 
 type TypeFilter = 'all' | CardType;
 
 export default function CardsList() {
   const { user } = useAuth();
-  const [cards, setCards] = useState<Card[]>([]);
-  const [progressByCard, setProgressByCard] = useState<Record<string, Progress>>({});
+  // L'identifiant, pas l'objet : `user` est recréé à chaque rafraîchissement
+  // du jeton, ce qui rechargerait la liste (et perdrait le défilement).
+  const userId = user?.id;
+  const [cards, setCards] = useState<CardSummary[]>([]);
+  const [progressByCard, setProgressByCard] = useState<Record<string, ProgressStatus>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
@@ -31,7 +34,9 @@ export default function CardsList() {
       try {
         const { data, error } = await supabase
           .from('cards')
-          .select('*')
+          // Pas de `content` : la liste n'en affiche rien, et c'est de loin la
+          // colonne la plus lourde.
+          .select(CARD_SUMMARY_COLUMNS)
           .order('updated_at', { ascending: false });
 
         if (cancelled) return;
@@ -43,18 +48,18 @@ export default function CardsList() {
 
         setCards(data ?? []);
 
-        if (user && data && data.length > 0) {
+        if (userId && data && data.length > 0) {
           const { data: progressRows } = await supabase
             .from('progress')
-            .select('*')
-            .eq('user_id', user.id)
+            .select('card_id, status')
+            .eq('user_id', userId)
             .in(
               'card_id',
               data.map((c) => c.id),
             );
           if (!cancelled && progressRows) {
-            const map: Record<string, Progress> = {};
-            for (const p of progressRows) map[p.card_id] = p;
+            const map: Record<string, ProgressStatus> = {};
+            for (const p of progressRows) map[p.card_id] = p.status;
             setProgressByCard(map);
           }
         }
@@ -69,22 +74,22 @@ export default function CardsList() {
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [userId]);
 
   const filteredCards = useMemo(() => {
     // Une carte "non listée" est lisible par lien direct mais n'apparaît pas
     // dans la liste — sauf pour son propriétaire, qui doit pouvoir la
     // retrouver.
-    let result = cards.filter((card) => card.visibility !== 'unlisted' || card.owner_id === user?.id);
+    let result = cards.filter((card) => card.visibility !== 'unlisted' || card.owner_id === userId);
     if (typeFilter !== 'all') result = result.filter((card) => card.type === typeFilter);
     if (user && onlyInProgress) {
-      result = result.filter((card) => progressByCard[card.id]?.status === 'en_cours');
+      result = result.filter((card) => progressByCard[card.id] === 'en_cours');
     }
     if (user && hideDeleted) {
       result = result.filter((card) => card.status !== 'deleted');
     }
     return result;
-  }, [cards, typeFilter, user, onlyInProgress, hideDeleted, progressByCard]);
+  }, [cards, typeFilter, user, userId, onlyInProgress, hideDeleted, progressByCard]);
 
   if (loading) return <p>Chargement…</p>;
   if (error) return <p className="error">{error}</p>;
@@ -166,7 +171,7 @@ export default function CardsList() {
       )}
       <ul className="card-list">
         {filteredCards.map((card) => {
-          const status = user ? progressByCard[card.id]?.status : undefined;
+          const status = user ? progressByCard[card.id] : undefined;
           return (
             <li key={card.id} className="card-list-item">
               <Link to={`/cards/${card.id}`}>

@@ -1,7 +1,7 @@
 # Spécification — Carnet de mémoire collaboratif
 
 Statut : v2 — décrit l'application telle qu'elle est implémentée
-Dernière mise à jour : 2026-08-20
+Dernière mise à jour : 2026-12-20
 
 ---
 
@@ -34,12 +34,12 @@ base renvoie s'il n'en a pas le droit.
 | Statut d'apprentissage | Propriété de l'utilisateur, au niveau de la carte entière (`progress`) |
 | Mémorisation ligne à ligne | **Uniquement pour l'association** (`pair_progress`) : une ligne est mémorisée ou reste à réviser (§3.4) |
 | Collaboration | Édition ouverte à tout utilisateur authentifié — pas de liste de collaborateurs |
-| Gestion des conflits d'édition | Dernier écrit gagne, au niveau de la carte entière — **risque accepté**, voir §8 |
+| Gestion des conflits d'édition | Détection optimiste : une écriture n'aboutit que si la carte n'a pas changé depuis son chargement (`updated_at`) ; sinon l'auteur est prévenu et choisit de réenregistrer — voir §8 |
 | Backend | Supabase (Postgres, Auth, RLS) |
 | Modération / suppression | Suppression douce par statut (`normal` / `signalee` / `deleted`) plutôt qu'un `delete` SQL — voir §4.3 |
 | Rôles utilisateur | Trois rôles (`membre`, `manager`, `admin`), stockés dans `user_roles`, gérés uniquement en base — jamais via l'application front |
 | Authentification | Email + mot de passe **et** lien magique, au choix de l'utilisateur |
-| Visibilité | `public` (listée et lisible), `unlisted` (lisible par lien direct, absente de la liste), `private` (propriétaire seulement) |
+| Visibilité | `public` (listée et lisible), `unlisted` (lisible par lien direct, absente de la liste), `private` (propriétaire seulement). Modifiable par le propriétaire et par manager/admin uniquement |
 
 > **Évolution depuis la v1** : la v1 excluait explicitement tout suivi par ligne, et acceptait
 > qu'une session de révision remette systématiquement en jeu la totalité des paires. Les
@@ -58,9 +58,10 @@ base renvoie s'il n'en a pas le droit.
   quelqu'un d'autre que son propriétaire.
 - La **mémorisation ligne à ligne** est une seconde table, une ligne par (utilisateur, carte,
   clé de ligne) : sa présence signifie « mémorisée », son absence « à réviser ».
-- Édition ouverte : n'importe quel utilisateur authentifié peut modifier n'importe quelle carte.
-  Seules son identité (`id`, `owner_id`, `created_at`) et ses transitions de statut sont
-  contraintes.
+- Édition ouverte : n'importe quel utilisateur authentifié peut modifier le titre, la langue et
+  le contenu de n'importe quelle carte qu'il peut lire. Son identité (`id`, `owner_id`,
+  `created_at`, `type`) est figée, sa visibilité appartient au propriétaire, ses transitions de
+  statut dépendent du rôle, et `updated_at` / `updated_by` sont tenus par la base.
 
 ### 3.2 Schéma
 
@@ -105,12 +106,16 @@ create table pair_progress (
   primary key (user_id, card_id, line_key)
 );
 
--- Historique de versions du texte — filet anti-vandalisme (§8).
+-- Historique des versions — filet anti-vandalisme (§8). Chaque ligne est une
+-- version antérieure complète (contenu, titre, langue), avec SON auteur et SA
+-- date. title / lang sont nuls pour les versions archivées avant 0008.
 create table card_revisions (
   id            bigint generated always as identity primary key,
   card_id       uuid not null references cards(id) on delete cascade,
   content       text not null,
-  edited_by     uuid references auth.users(id),
+  title         text,
+  lang          text,
+  edited_by     uuid references auth.users(id),   -- nul : écriture d'administration (SQL)
   edited_at     timestamptz not null default now()
 );
 ```
@@ -164,9 +169,9 @@ base. Un compte créé reçoit le rôle `membre` par un trigger `after insert on
 
 | Table | Lecture | Écriture |
 |---|---|---|
-| `cards` | `public` et `unlisted` pour tout le monde ; `private` pour son propriétaire. Une carte `deleted` n'est visible que de son propriétaire et des manager/admin | Insertion : tout utilisateur authentifié, comme `owner_id`, en statut `normal`. Mise à jour : tout utilisateur authentifié (§4.3 pour le statut) |
-| `progress` | Ses propres lignes | Ses propres lignes |
-| `pair_progress` | Ses propres lignes | Ses propres lignes |
+| `cards` | `public` et `unlisted` pour tout le monde ; `private` pour son propriétaire. Une carte `deleted` n'est visible que de son propriétaire et des manager/admin | Insertion : tout utilisateur authentifié, comme `owner_id`, en statut `normal`. Mise à jour : tout utilisateur authentifié, sur les cartes qu'il peut lire (§4.3 pour le statut, la visibilité et les colonnes figées) |
+| `progress` | Ses propres lignes | Ses propres lignes, sur une carte qu'on peut lire |
+| `pair_progress` | Ses propres lignes | Ses propres lignes, sur une carte qu'on peut lire |
 | `card_revisions` | Les révisions des cartes que l'on a le droit de lire | Aucune écriture cliente — alimentée par trigger |
 | `user_roles` | Soi-même, ou tout le monde pour un manager/admin | Aucune écriture cliente — SQL uniquement |
 
@@ -184,8 +189,16 @@ Seul `private` restreint réellement la lecture.
     à `normal` (restauration).
 - Contrôle appliqué par le trigger `enforce_card_status_transition` (`before update on cards`) :
   **la logique de droits vit entièrement en base**. Le front affiche l'action et relaie l'erreur.
-- L'identité d'une carte (`id`, `owner_id`, `created_at`) est figée par le trigger
-  `freeze_card_identity` : l'édition ouverte porte sur le contenu, pas sur la propriété.
+- Ces contrôles ne s'appliquent qu'aux requêtes de l'API (rôles `anon` et `authenticated`) :
+  l'éditeur SQL et la clé `service_role` changent un statut sans restriction.
+- L'identité d'une carte (`id`, `owner_id`, `created_at`, `type`) est figée par le trigger
+  `freeze_card_identity` : l'édition ouverte porte sur le contenu, pas sur la propriété ni sur
+  l'interprétation du texte.
+- La visibilité n'est modifiable que par le propriétaire et par manager/admin (trigger
+  `enforce_card_visibility_change`) : sans cela, n'importe qui pouvait retirer une carte de la
+  liste en la passant `unlisted`, sans trace dans l'historique.
+- `created_at`, `updated_at` et `updated_by` sont écrits par la base (`stamp_card_creation`,
+  `archive_card_revision`) ; un changement de statut ne les touche pas.
 - L'attribution des rôles se fait par écriture SQL directe dans `user_roles`.
 
 ---
@@ -201,7 +214,7 @@ côté client et la condition de course associée.
 | **R1** | Mémoriser une ligne implique que la carte est en cours d'étude. Une carte achevée puis reprise repasse « en cours », sans que son compteur de révisions ni sa date de dernière révision soient touchés | Trigger `pair_progress_marks_card_in_progress` |
 | **R2** | Démarquer une ligne ne change pas le statut : on ne « dé-commence » pas une étude entamée | Absence de règle — aucun trigger |
 | **R3** | Achever une carte purge ses lignes mémorisées : le suivi ligne à ligne n'a plus d'objet | Trigger `progress_clears_pair_progress_on_completion` |
-| **R4** | Enregistrer une révision horodate la carte et incrémente son compteur | Fonction `record_review(p_card_id, p_status)`, `security invoker` |
+| **R4** | Enregistrer une révision horodate la carte et incrémente son compteur. La carte doit être lisible par l'appelant | Fonction `record_review(p_card_id, p_status)`, `security invoker` |
 
 `last_reviewed_at` n'est écrit que par R4 : une carte peut donc être « en cours » avec
 `review_count = 0` et aucune date, si elle n'a été qu'effleurée depuis l'écran Visualiser.
@@ -215,18 +228,25 @@ côté client et la condition de course associée.
 2. **Visualiser** (`/cards/:id`) : le contenu parsé. Pour une carte d'association, un clic sur une
    ligne bascule sa mémorisation, les compteurs « mémorisées / à réviser » se mettent à jour, et
    le tiroir d'options permet de masquer les lignes acquises ou de mélanger l'affichage.
-3. **Éditer** (`/cards/:id/edit`) : zone de texte brut → une seule requête `update`. Le trigger
-   `archive_card_revision` archive l'ancienne valeur avant écriture. L'historique se consulte et
-   se restaure depuis le même écran, par n'importe quel utilisateur authentifié.
+3. **Éditer** (`/cards/:id/edit`) : zone de texte brut → une seule requête `update`, conditionnée
+   à `updated_at` : si quelqu'un a modifié la carte entre-temps, rien n'est écrit, la version
+   courante est rechargée et le formulaire garde la saisie (réenregistrer remplace l'autre
+   version, qui part dans l'historique). Le trigger `archive_card_revision` archive la version
+   précédente (contenu, titre, langue, auteur, date) avant écriture. L'historique se consulte
+   (aperçu de chaque version) et se restaure, après confirmation, par n'importe quel utilisateur
+   authentifié. La visibilité n'est proposée qu'au propriétaire et à la modération.
 4. **Réviser une association** (`/cards/:id/review`) : file de cartes à retourner, dans le
    désordre. Si une partie des lignes est déjà mémorisée, l'utilisateur choisit son périmètre
-   (« ce qui reste » ou « tout »). Pouce en haut / glissé vers la droite : la ligne est mémorisée
-   et passe sur la pile « ok » ; pouce en bas : elle repart plus loin dans la pile à réviser.
+   (« ce qui reste » ou « tout »). Pouce en haut : la ligne est mémorisée et passe sur la pile
+   « ok » ; pouce en bas : elle repart plus loin dans la pile à réviser, et redevient « à réviser »
+   si elle était mémorisée. Les écritures partent sans bloquer l'enchaînement, dans l'ordre des
+   gestes, et la fin de session attend qu'elles soient passées avant de relire ou d'écrire le
+   statut.
 5. **Réciter** : parcours séquentiel, une phrase à la fois, dans l'ordre du texte.
 6. **Fin de session** : la carte se marque « terminé » ou « en cours » (R3/R4), ou l'utilisateur
    relance un cycle — ce qui, si tout était mémorisé, efface la mémorisation pour tout reproposer.
-7. **Signaler / supprimer / restaurer** : changement de `status`, accepté ou refusé par la base
-   selon le rôle (§4.3).
+7. **Signaler / supprimer / restaurer / lever un signalement** : changement de `status`, accepté
+   ou refusé par la base selon le rôle (§4.3). La suppression demande confirmation.
 
 ---
 
@@ -240,7 +260,8 @@ côté client et la condition de course associée.
 | Fichier | Rôle |
 |---|---|
 | `src/App.tsx` | Routes : liste, login, création, et carte (`/cards/:id`) avec ses onglets |
-| `src/context/AuthContext.tsx` | Session Supabase, rôle de l'utilisateur, méthodes de connexion |
+| `src/context/AuthContext.tsx` | Fournisseur de session Supabase, rôle de l'utilisateur, méthodes de connexion |
+| `src/context/auth.ts` | Contexte d'authentification et hook `useAuth` |
 | `src/components/Nav.tsx` | Barre supérieure et menu utilisateur |
 | `src/components/OptionsDrawer.tsx` | Tiroir latéral générique : navigation, filtres, actions |
 | `src/pages/CardsList.tsx` | Liste et filtres (type, en cours, cartes supprimées) |
@@ -258,8 +279,8 @@ lit leur état dans le contexte d'`Outlet`.
 
 ## 8. Risques connus et limites acceptées
 
-- **Écrasement en cas d'édition simultanée** : une écriture remplace l'intégralité du `content`.
-  `card_revisions` permet un rollback manuel mais ne prévient pas la perte initiale.
+- **Édition simultanée** : détectée, pas fusionnée. Le second auteur est prévenu et peut
+  réenregistrer, ce qui remplace la carte entière ; la version écrasée reste dans l'historique.
 - **Édition totalement ouverte, sans validation préalable** : modèle wiki assumé ; l'historique est
   le seul garde-fou (a posteriori, jamais de blocage a priori).
 - **`unlisted` n'est pas une protection** : voir §4.2. Une carte qui ne doit pas être lue doit être
@@ -271,7 +292,16 @@ lit leur état dans le contexte d'`Outlet`.
   ligne remet cette ligne à réviser (§3.4).
 - **`review_count` et `last_reviewed_at` ne sont affichés nulle part** : ils sont tenus à jour par
   R4 mais aucun écran ne les expose encore.
-- **Aucun test automatisé** : le filet est le typecheck (`tsc -b`) et le linter.
+- **Tests** : les règles de la base sont couvertes par `supabase/tests/` (CI `db-tests.yml`) ;
+  le client n'a aucun test automatisé, son filet est le typecheck (`tsc -b`) et le linter.
+- **Historique antérieur à `0008`** : les révisions archivées avant cette migration n'ont ni titre
+  ni langue (la restauration garde ceux de la carte). Leur auteur et leur date ont été recalés
+  exactement ; en revanche `cards.updated_by` d'une carte dont le dernier geste fut une
+  modération ou un changement de titre désigne cet acteur-là.
+- **Dépendances de build** : 4 avis `moderate` restent ouverts sur la chaîne
+  `vite-plugin-pwa` → `workbox-build` → `glob` / `minimatch` (déni de service sur motifs de
+  fichiers, au build seulement). Le seul correctif proposé par `npm audit` est une rétrogradation
+  de `vite-plugin-pwa` vers 1.1.0, refusée.
 - **Avertissements du linter Supabase assumés** : `current_user_role()` reste exécutable en RPC
   par `anon` et `authenticated` — c'est nécessaire, les policies l'évaluent avec les droits de
   l'appelant, et elle ne renvoie jamais que le rôle de celui qui appelle. Restent aussi, en
@@ -306,3 +336,17 @@ lit leur état dans le contexte d'`Outlet`.
 | C5 | Mémoriser une ligne horodatait `last_reviewed_at` alors qu'aucune révision n'avait eu lieu | R1 n'écrit plus que le statut ; rattrapage des lignes existantes |
 | C6 | Les fonctions de trigger `security definer` étaient appelables en RPC par n'importe qui | `revoke execute` sur ces fonctions |
 | C7 | L'historique était lisible par tout le monde : le contenu d'une carte privée fuitait par ses révisions | La lecture d'une révision suit la visibilité de sa carte (+ index sur `card_revisions.card_id`) |
+
+---
+
+## 11. Corrections apportées par la migration `0008`
+
+| # | Symptôme | Correction |
+|---|---|---|
+| D1 | Seul `content` était historisé : un titre ou une langue vandalisés étaient irrécupérables | Les révisions archivent `content`, `title` et `lang` ; la restauration les rétablit |
+| D2 | N'importe quel membre pouvait passer la carte d'autrui en `unlisted`, la retirant de la liste de tous sans trace (le passage en `private` était déjà refusé par la policy de lecture) | Visibilité réservée au propriétaire et aux manager/admin (trigger `enforce_card_visibility_change`) |
+| D3 | Le type, « fixé à la création », restait modifiable par l'API, ce qui rendait le contenu illisible | `type` rejoint les colonnes figées par `freeze_card_identity` |
+| D4 | Une révision attribuait l'ancienne version à celui qui la remplaçait, à la date du remplacement | La révision porte l'auteur (`updated_by`) et la date (`updated_at`) de la version archivée ; l'historique existant est recalé par décalage d'un cran, exact puisque tout changement de `content` passe par le trigger depuis `0001` |
+| D5 | Le contrôle des statuts bloquait l'éditeur SQL et `service_role` (« Aucun rôle défini ») | Fonction passée en `security invoker`, contrôle limité aux rôles `anon` / `authenticated` |
+| D6 | `record_review` et les écritures de progression acceptaient une carte illisible (oracle d'existence d'une carte privée) | La carte doit être lisible par l'appelant ; même message pour une carte inexistante ou illisible |
+| D7 | Une modération touchait `updated_at` / `updated_by` (la carte remontait en tête et la modération passait pour une modification) ; le client pouvait écrire ces colonnes | Seules les modifications éditoriales les mettent à jour ; elles ne sont jamais écrites par le client et servent à détecter les éditions concurrentes |

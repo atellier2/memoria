@@ -2,15 +2,21 @@ import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import type { Card, CardStatus } from '../types';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/auth';
 import OptionsDrawer from '../components/OptionsDrawer';
 
 export interface CardOutletContext {
   card: Card;
   setCard: (card: Card) => void;
-  onDeleteCard: () => void;
+  // Renvoie le message d'erreur de la base, ou null : l'onglet Éditer
+  // l'affiche lui-même (le tiroir, où s'affichent les autres erreurs de
+  // statut, est fermé à ce moment-là).
+  onDeleteCard: () => Promise<string | null>;
   deletingCard: boolean;
   canDelete: boolean;
+  // Propriétaire ou manager/admin : seuls autorisés à changer la visibilité
+  // (règle portée par la base, migration 0008).
+  canChangeVisibility: boolean;
   // Les options d'affichage de CardView vivent dans le drawer de cette page :
   // CardView signale lesquelles s'appliquent et lit leur état, mais ne rend
   // plus son propre menu.
@@ -49,6 +55,11 @@ export default function CardPage() {
 
   useEffect(() => {
     let cancelled = false;
+    // Les options d'affichage et l'erreur de statut valent pour une carte :
+    // on ne les transporte pas sur la suivante.
+    setHideMastered(false);
+    setShuffleLines(false);
+    setStatusError(null);
     async function load() {
       setLoading(true);
       setError(null);
@@ -75,10 +86,11 @@ export default function CardPage() {
     };
   }, [id]);
 
-  async function changeStatus(status: CardStatus) {
-    if (!card) return;
+  async function changeStatus(status: CardStatus): Promise<string | null> {
+    if (!card) return null;
     setStatusSaving(true);
     setStatusError(null);
+    let failure: string | null = null;
     try {
       const { data, error } = await supabase
         .from('cards')
@@ -86,16 +98,15 @@ export default function CardPage() {
         .eq('id', card.id)
         .select('*')
         .single();
-      if (error) {
-        setStatusError(error.message);
-        return;
-      }
-      setCard(data as Card);
+      if (error) failure = error.message;
+      else setCard(data as Card);
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : 'Erreur réseau.');
+      failure = err instanceof Error ? err.message : 'Erreur réseau.';
     } finally {
       setStatusSaving(false);
     }
+    setStatusError(failure);
+    return failure;
   }
 
   if (loading) return <p>Chargement…</p>;
@@ -104,7 +115,9 @@ export default function CardPage() {
 
   // Le mélange est ouvert aux visiteurs non connectés, la modération non : on
   // conditionne chaque action plutôt que la section entière.
-  const canRestore = Boolean(user) && canModerate && card.status === 'deleted';
+  // Un manager remet en circulation une carte supprimée, ou lève le
+  // signalement d'une carte signalée : dans les deux cas, retour à 'normal'.
+  const canRestore = Boolean(user) && canModerate && card.status !== 'normal';
   // Signaler ne vaut que pour une carte normale : la base refuse le reste
   // (une carte supprimée ne se remet pas en circulation par un signalement).
   const canReport = Boolean(user) && card.status === 'normal';
@@ -174,7 +187,7 @@ export default function CardPage() {
               )}
               {canRestore && (
                 <button type="button" onClick={() => changeStatus('normal')} disabled={statusSaving}>
-                  ♻️ Restaurer
+                  {card.status === 'deleted' ? '♻️ Restaurer' : '✅ Lever le signalement'}
                 </button>
               )}
               {canReport && (
@@ -200,6 +213,7 @@ export default function CardPage() {
             onDeleteCard: () => changeStatus('deleted'),
             deletingCard: statusSaving,
             canDelete: canModerate,
+            canChangeVisibility: Boolean(user) && (user?.id === card.owner_id || canModerate),
             hideMastered,
             setHideMastered,
             shuffleLines,

@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import type { CardRevision, Visibility } from '../types';
-import { useAuth } from '../context/AuthContext';
+import { VISIBILITY_LABELS, type Card, type CardRevision, type Visibility } from '../types';
+import { useAuth } from '../context/auth';
 import type { CardOutletContext } from './CardPage';
 
+const CONFLICT_MESSAGE =
+  "Quelqu'un a modifié cette carte pendant votre édition : vos changements n'ont pas été enregistrés. " +
+  "Ils sont toujours dans le formulaire ; enregistrez à nouveau pour remplacer l'autre version " +
+  "(elle restera disponible dans l'historique).";
+
 export default function CardEditForm() {
-  const { card, setCard, onDeleteCard, deletingCard, canDelete } = useOutletContext<CardOutletContext>();
+  const { card, setCard, onDeleteCard, deletingCard, canDelete, canChangeVisibility } =
+    useOutletContext<CardOutletContext>();
   const { user } = useAuth();
 
   const [title, setTitle] = useState(card.title);
@@ -55,6 +61,30 @@ export default function CardEditForm() {
     }
   }
 
+  // Écrit la carte seulement si personne ne l'a modifiée depuis qu'on l'a
+  // chargée : `updated_at` n'est touché que par une modification éditoriale
+  // (migration 0008), il sert de numéro de version. Zéro ligne modifiée =
+  // conflit : on recharge la version courante sans toucher au formulaire.
+  async function writeCard(changes: Partial<Pick<Card, 'title' | 'lang' | 'visibility' | 'content'>>) {
+    const { data, error } = await supabase
+      .from('cards')
+      .update(changes)
+      .eq('id', card.id)
+      .eq('updated_at', card.updated_at)
+      .select('*')
+      .maybeSingle();
+    if (error) return { ok: false as const, message: error.message };
+    if (data) {
+      setCard(data as Card);
+      return { ok: true as const };
+    }
+    const { data: latest } = await supabase.from('cards').select('*').eq('id', card.id).maybeSingle();
+    if (!latest) return { ok: false as const, message: "Cette carte n'est plus accessible." };
+    setCard(latest as Card);
+    await refreshRevisions();
+    return { ok: false as const, message: CONFLICT_MESSAGE };
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!user) return;
@@ -62,17 +92,18 @@ export default function CardEditForm() {
     setSaved(false);
     setError(null);
     try {
-      const { data, error } = await supabase
-        .from('cards')
-        .update({ title, lang, visibility, content })
-        .eq('id', card.id)
-        .select('*')
-        .single();
-      if (error) {
-        setError(error.message);
+      const result = await writeCard({
+        title,
+        lang,
+        content,
+        // Une visibilité inchangée n'est pas envoyée : la base réserve ce
+        // champ au propriétaire et à la modération.
+        ...(visibility !== card.visibility ? { visibility } : {}),
+      });
+      if (!result.ok) {
+        setError(result.message);
         return;
       }
-      setCard(data);
       setSaved(true);
       await refreshRevisions();
     } catch (err) {
@@ -82,29 +113,50 @@ export default function CardEditForm() {
     }
   }
 
-  async function restoreRevision(revisionContent: string) {
+  async function restoreRevision(rev: CardRevision) {
+    if (!window.confirm('Remplacer la version actuelle par cette version archivée ? La version actuelle restera dans l\'historique.')) {
+      return;
+    }
+    // Les révisions antérieures à la migration 0008 n'ont ni titre ni langue :
+    // on garde alors ceux de la carte.
+    const restored = {
+      content: rev.content,
+      title: rev.title ?? card.title,
+      lang: rev.lang ?? card.lang,
+    };
     setSaving(true);
     setSaved(false);
     setError(null);
     try {
-      const { data, error } = await supabase
-        .from('cards')
-        .update({ content: revisionContent })
-        .eq('id', card.id)
-        .select('*')
-        .single();
-      if (error) {
-        setError(error.message);
+      const result = await writeCard(restored);
+      if (!result.ok) {
+        setError(result.message);
         return;
       }
-      setCard(data);
-      setContent(revisionContent);
+      setContent(restored.content);
+      setTitle(restored.title);
+      setLang(restored.lang);
+      setSaved(true);
       await refreshRevisions();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur réseau.');
     } finally {
       setSaving(false);
     }
+  }
+
+  async function handleDelete() {
+    if (!window.confirm(`Supprimer la carte « ${card.title} » ? Un manager pourra la restaurer.`)) return;
+    setError(null);
+    const failure = await onDeleteCard();
+    if (failure) setError(failure);
+  }
+
+  function revisionAuthor(rev: CardRevision) {
+    if (!rev.edited_by) return 'administration';
+    if (rev.edited_by === user?.id) return 'vous';
+    if (rev.edited_by === card.owner_id) return 'le propriétaire';
+    return 'un autre membre';
   }
 
   const canEdit = !!user;
@@ -143,11 +195,14 @@ export default function CardEditForm() {
               id="visibility"
               value={visibility}
               onChange={(e) => setVisibility(e.target.value as Visibility)}
-              disabled={!canEdit}
+              disabled={!canEdit || !canChangeVisibility}
+              title={canChangeVisibility ? undefined : 'Seul le propriétaire peut changer la visibilité'}
             >
-              <option value="public">Publique</option>
-              <option value="unlisted">Non listée</option>
-              <option value="private">Privée</option>
+              {(Object.keys(VISIBILITY_LABELS) as Visibility[]).map((v) => (
+                <option key={v} value={v}>
+                  {VISIBILITY_LABELS[v]}
+                </option>
+              ))}
             </select>
           </div>
         </div>
@@ -177,7 +232,7 @@ export default function CardEditForm() {
               <button
                 type="button"
                 className="icon-button-danger"
-                onClick={onDeleteCard}
+                onClick={handleDelete}
                 disabled={deletingCard}
                 aria-label="Supprimer la carte"
                 title="Supprimer la carte"
@@ -199,8 +254,19 @@ export default function CardEditForm() {
         <ul className="revision-list">
           {revisions.map((rev) => (
             <li key={rev.id}>
-              <span>{new Date(rev.edited_at).toLocaleString('fr-FR')}</span>
-              <button type="button" onClick={() => restoreRevision(rev.content)} disabled={!canEdit || saving}>
+              <details className="revision-details">
+                <summary>
+                  {new Date(rev.edited_at).toLocaleString('fr-FR')} — par {revisionAuthor(rev)}
+                </summary>
+                {rev.title !== null && (
+                  <p className="hint">
+                    Titre : <strong>{rev.title}</strong>
+                    {rev.lang !== null && <> · langue : {rev.lang}</>}
+                  </p>
+                )}
+                <pre className="revision-content">{rev.content || '(vide)'}</pre>
+              </details>
+              <button type="button" onClick={() => restoreRevision(rev)} disabled={!canEdit || saving}>
                 Restaurer
               </button>
             </li>

@@ -10,6 +10,12 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg'],
+      // Par défaut, seuls js/css/html sont mis en cache : hors ligne, l'app
+      // perdait ses polices. Le woff2 suffit (tous les navigateurs visés le
+      // lisent) ; les .woff de repli ne sont pas embarqués.
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,svg,woff2}'],
+      },
       manifest: {
         name: 'Memoria',
         short_name: 'Memoria',
